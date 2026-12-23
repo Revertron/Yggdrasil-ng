@@ -279,6 +279,17 @@ async fn run_node(
         return Err("No configuration: specify --config or --autoconf".into());
     };
 
+    // Refuse to start rather than run with an allow-list that isn't what was meant.
+    config.allowed_keys()?;
+
+    for option in config.misplaced_options() {
+        tracing::warn!(
+            "Config option `{}` is inside [node_info], so it has NO effect and is visible to other nodes. \
+             Move it above the [node_info] line (older config templates had it in the wrong place).",
+            option
+        );
+    }
+
     // Parse or generate signing key
     let signing_key = if !config.private_key.is_empty() {
         config

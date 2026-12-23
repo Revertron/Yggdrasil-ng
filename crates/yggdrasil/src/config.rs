@@ -350,18 +350,30 @@ impl Config {
         Ok(key)
     }
 
+    /// Top-level options found inside `[node_info]`, where they have no effect.
+    ///
+    /// The config template used to list them below the `[node_info]` header, so
+    /// users who uncommented them there got an open node and a public allow-list.
+    pub fn misplaced_options(&self) -> Vec<&'static str> {
+        ["allowed_public_keys", "node_info_privacy"]
+            .into_iter()
+            .filter(|key| self.node_info.get(key).is_some())
+            .collect()
+    }
+
     /// Get the set of allowed public keys (parsed from hex).
-    pub fn allowed_keys(&self) -> Vec<[u8; 32]> {
+    ///
+    /// Malformed entries are an error: they used to be skipped, and a list with
+    /// nothing but typos came out empty, which means "allow everyone".
+    pub fn allowed_keys(&self) -> Result<Vec<[u8; 32]>, String> {
         self.allowed_public_keys
             .iter()
-            .filter_map(|s| {
-                let bytes = hex::decode(s).ok()?;
-                if bytes.len() != 32 {
-                    return None;
-                }
-                let mut arr = [0u8; 32];
-                arr.copy_from_slice(&bytes);
-                Some(arr)
+            .map(|s| {
+                let bytes = hex::decode(s)
+                    .map_err(|e| format!("invalid allowed_public_keys entry {:?}: {}", s, e))?;
+                <[u8; 32]>::try_from(bytes).map_err(|v| {
+                    format!("invalid allowed_public_keys entry {:?}: should be 32 bytes, got {}", s, v.len())
+                })
             })
             .collect()
     }
@@ -425,6 +437,31 @@ fn toml_to_json(toml_val: &toml::Value) -> serde_json::Value {
 #[cfg(test)]
 mod normalize_tests {
     use super::*;
+
+    /// These options used to sit below the `[node_info]` header, so uncommenting
+    /// them set node info fields instead: the allow-list stayed empty and the
+    /// node accepted everyone.
+    #[test]
+    fn uncommented_template_options_are_top_level() {
+        let key = "09".repeat(32);
+        let text = Config::generate_config_text()
+            .replace("# allowed_public_keys = []", &format!("allowed_public_keys = [\"{}\"]", key))
+            .replace("# node_info_privacy = false", "node_info_privacy = true");
+        let config: Config = toml::from_str(&text).unwrap();
+        assert_eq!(config.allowed_public_keys, vec![key]);
+        assert!(config.node_info_privacy);
+        assert!(config.node_info.as_table().unwrap().is_empty());
+        assert!(config.misplaced_options().is_empty());
+    }
+
+    #[test]
+    fn options_inside_node_info_are_reported() {
+        let config: Config = toml::from_str(
+            "[node_info]\nname = \"x\"\nnode_info_privacy = true\nallowed_public_keys = []\n",
+        )
+        .unwrap();
+        assert_eq!(config.misplaced_options(), ["allowed_public_keys", "node_info_privacy"]);
+    }
 
     #[test]
     fn round_trip_full_config_is_stable() {

@@ -267,6 +267,18 @@ fn interface_display_name(entry: &getifaddrs::Interface) -> String {
     entry.name.clone()
 }
 
+/// Find the rule that applies to an interface: the first one whose filter matches.
+///
+/// `None` if nothing matches or the matching rule disables both beacon and listen.
+/// Disabled rules used to be skipped before matching, so excluding `docker*` ahead
+/// of a catch-all `*` rule had no effect.
+fn match_rule<'a>(patterns: &'a [MulticastInterfaceConfig], name: &str) -> Option<&'a MulticastInterfaceConfig> {
+    patterns
+        .iter()
+        .find(|cfg| glob_match(&cfg.filter, name))
+        .filter(|cfg| cfg.beacon || cfg.listen)
+}
+
 /// Enumerate system interfaces and match against configured patterns.
 /// Returns map of display_name -> InterfaceState.
 fn discover_interfaces(core: &Core, patterns: &[MulticastInterfaceConfig]) -> HashMap<String, InterfaceState> {
@@ -323,33 +335,23 @@ fn discover_interfaces(core: &Core, patterns: &[MulticastInterfaceConfig]) -> Ha
             continue;
         }
 
-        // Match against configured patterns (first match wins)
-        for cfg in patterns {
-            if !cfg.beacon && !cfg.listen {
-                continue;
-            }
-            if !glob_match(&cfg.filter, name) {
-                continue;
-            }
+        let Some(cfg) = match_rule(patterns, name) else { continue };
 
-            let password = cfg.password.as_bytes().to_vec();
-            let hash = compute_auth_hash(pk, &password);
+        let password = cfg.password.as_bytes().to_vec();
+        let hash = compute_auth_hash(pk, &password);
 
-            result.insert(name.clone(), InterfaceState {
-                index: info.index,
-                addrs: info.addrs.clone(),
-                beacon: cfg.beacon,
-                listen: cfg.listen,
-                port: cfg.port,
-                priority: cfg.priority,
-                password,
-                hash,
-                beacon_interval: Duration::from_secs(1),
-                last_beacon: Instant::now() - Duration::from_secs(60), // trigger immediate first beacon
-            });
-
-            break; // first match wins
-        }
+        result.insert(name.clone(), InterfaceState {
+            index: info.index,
+            addrs: info.addrs.clone(),
+            beacon: cfg.beacon,
+            listen: cfg.listen,
+            port: cfg.port,
+            priority: cfg.priority,
+            password,
+            hash,
+            beacon_interval: Duration::from_secs(1),
+            last_beacon: Instant::now() - Duration::from_secs(60), // trigger immediate first beacon
+        });
     }
 
     result
@@ -370,33 +372,23 @@ fn discover_from_external(
             continue;
         }
 
-        // Match against configured patterns (first match wins)
-        for cfg in patterns {
-            if !cfg.beacon && !cfg.listen {
-                continue;
-            }
-            if !glob_match(&cfg.filter, &iface.name) {
-                continue;
-            }
+        let Some(cfg) = match_rule(patterns, &iface.name) else { continue };
 
-            let password = cfg.password.as_bytes().to_vec();
-            let hash = compute_auth_hash(pk, &password);
+        let password = cfg.password.as_bytes().to_vec();
+        let hash = compute_auth_hash(pk, &password);
 
-            result.insert(iface.name.clone(), InterfaceState {
-                index: iface.index,
-                addrs: iface.addrs.clone(),
-                beacon: cfg.beacon,
-                listen: cfg.listen,
-                port: cfg.port,
-                priority: cfg.priority,
-                password,
-                hash,
-                beacon_interval: Duration::from_secs(1),
-                last_beacon: Instant::now() - Duration::from_secs(60),
-            });
-
-            break; // first match wins
-        }
+        result.insert(iface.name.clone(), InterfaceState {
+            index: iface.index,
+            addrs: iface.addrs.clone(),
+            beacon: cfg.beacon,
+            listen: cfg.listen,
+            port: cfg.port,
+            priority: cfg.priority,
+            password,
+            hash,
+            beacon_interval: Duration::from_secs(1),
+            last_beacon: Instant::now() - Duration::from_secs(60),
+        });
     }
 
     result
@@ -492,7 +484,7 @@ async fn monitor_and_announce_loop(
                 // Start TLS listener for beaconing interfaces
                 if state.beacon && !lsns.contains_key(name) {
                     if let Some(link_local) = state.addrs.first() {
-                        match start_tls_listener(&core, *link_local, state.port, state.index, state.priority, &state.password).await {
+                        match start_tls_listener(&cancel, &core, *link_local, state.port, state.index, state.priority, &state.password).await {
                             Ok((actual_port, lcancel, handle)) => {
                                 tracing::info!("Multicast beacon listener on {} port {}", name, actual_port);
                                 lsns.insert(name.clone(), ListenerInfo {
@@ -669,8 +661,9 @@ async fn connect_to_peer(
     password: &[u8],
 ) -> Result<(), String> {
     // TCP connect
-    let tcp = TcpStream::connect(addr)
+    let tcp = tokio::time::timeout(links::DIAL_TIMEOUT, TcpStream::connect(addr))
         .await
+        .map_err(|_| "TCP connect timed out".to_string())?
         .map_err(|e| format!("TCP connect: {}", e))?;
     tcp.set_nodelay(true).ok();
 
@@ -680,9 +673,9 @@ async fn connect_to_peer(
     let server_name = rustls::pki_types::ServerName::IpAddress(
         std::net::IpAddr::V6(*addr.ip()).into(),
     );
-    let tls_stream = connector
-        .connect(server_name, tcp)
+    let tls_stream = tokio::time::timeout(links::UPGRADE_TIMEOUT, connector.connect(server_name, tcp))
         .await
+        .map_err(|_| "TLS handshake timed out".to_string())?
         .map_err(|e| format!("TLS handshake: {}", e))?;
 
     let stream = Stream::TlsClient(tls_stream);
@@ -709,6 +702,7 @@ async fn connect_to_peer(
 // ── TLS listener for beaconing ───────────────────────────────────────────
 
 async fn start_tls_listener(
+    parent_cancel: &CancellationToken,
     core: &Arc<Core>,
     bind_addr: Ipv6Addr,
     port: u16,
@@ -726,7 +720,10 @@ async fn start_tls_listener(
         .map_err(|e| format!("local_addr: {}", e))?
         .port();
 
-    let cancel = CancellationToken::new();
+    // A child token, so Multicast::close() stops the listener too. With a token of
+    // its own it outlived close(), keeping the port and the old Core alive in
+    // processes that restart the node.
+    let cancel = parent_cancel.child_token();
     let cancel_clone = cancel.clone();
     let core = core.clone();
     let password = password.to_vec();
@@ -749,10 +746,17 @@ async fn start_tls_listener(
                             let remote_str = format!("tls://{}", remote);
 
                             tokio::spawn(async move {
-                                let tls_stream = match acceptor.accept(stream).await {
-                                    Ok(s) => s,
-                                    Err(e) => {
+                                // Bounded so a client that stalls mid-handshake can't hold
+                                // its socket and task forever.
+                                let accept = tokio::time::timeout(links::HANDSHAKE_TIMEOUT, acceptor.accept(stream));
+                                let tls_stream = match accept.await {
+                                    Ok(Ok(s)) => s,
+                                    Ok(Err(e)) => {
                                         tracing::debug!("Multicast TLS accept failed from {}: {}", remote, e);
+                                        return;
+                                    }
+                                    Err(_) => {
+                                        tracing::debug!("Multicast TLS accept timed out from {}", remote);
                                         return;
                                     }
                                 };
@@ -824,3 +828,47 @@ use std::os::unix::io::FromRawFd;
 #[cfg(windows)]
 use std::os::windows::io::FromRawSocket;
 use blake2::digest::KeyInit;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rule(filter: &str, beacon: bool, listen: bool) -> MulticastInterfaceConfig {
+        MulticastInterfaceConfig {
+            filter: filter.to_string(),
+            beacon,
+            listen,
+            port: 0,
+            priority: 0,
+            password: String::new(),
+        }
+    }
+
+    #[test]
+    fn disabled_rule_excludes_interface() {
+        let rules = [rule("docker*", false, false), rule("*", true, true)];
+        assert!(match_rule(&rules, "docker0").is_none());
+        assert_eq!(match_rule(&rules, "eth0").unwrap().filter, "*");
+
+        // A broader rule placed first still wins.
+        let rules = [rule("*", true, true), rule("docker*", false, false)];
+        assert_eq!(match_rule(&rules, "docker0").unwrap().filter, "*");
+
+        assert!(match_rule(&[rule("eth*", true, true)], "wlan0").is_none());
+    }
+
+    #[tokio::test]
+    async fn listener_stops_with_multicast_module() {
+        let key = ed25519_dalek::SigningKey::from_bytes(&[3u8; 32]);
+        let core = Core::new(key, crate::config::Config::default());
+        let parent = CancellationToken::new();
+        let (_, _, handle) = start_tls_listener(&parent, &core, Ipv6Addr::LOCALHOST, 0, 0, 0, &[])
+            .await
+            .unwrap();
+        parent.cancel();
+        tokio::time::timeout(Duration::from_secs(5), handle)
+            .await
+            .expect("listener kept running after the multicast module was closed")
+            .unwrap();
+    }
+}

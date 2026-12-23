@@ -64,22 +64,25 @@ if_mtu = 65535
 # `password` above, which only authenticates direct links.
 # group_password = ""
 
-# Custom node info that is advertised to other nodes.
-# This can be any TOML table, e.g. { name = "my-node", location = "earth" }
-[node_info]
-
 # If true, your node_info will not be visible to other nodes.
 # node_info_privacy = false
 
 # List of allowed public keys (hex-encoded). If non-empty, only peers with
 # these public keys will be allowed to connect. Leave empty to allow all peers.
+# Yggdrasil refuses to start if any key in the list is malformed.
 # allowed_public_keys = []
+
+# Custom node info that is advertised to other nodes.
+# This can be any TOML table, e.g. { name = "my-node", location = "earth" }
+[node_info]
 
 # Multicast peer discovery — automatically finds and connects to nearby nodes
 # on the local network without manual configuration.
 #
 # Each entry controls which network interfaces participate in discovery.
 # Multiple entries can be added to apply different settings per interface.
+# The first entry matching an interface applies; to exclude interfaces, put an
+# entry with beacon = false and listen = false before the broader ones.
 #
 # filter   - glob pattern to match interface names, e.g. "eth*", "en*", "*" (default: "*")
 # beacon   - advertise this node's presence on matching interfaces (default: true)

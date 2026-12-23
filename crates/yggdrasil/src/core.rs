@@ -32,7 +32,8 @@ pub struct Core {
     pub(crate) public_key: [u8; 32],
     pub(crate) address: Address,
     pub(crate) subnet: Subnet,
-    pub(crate) allowed_keys: HashSet<[u8; 32]>,
+    /// Keys allowed to connect to us; `None` means everyone.
+    pub(crate) allowed_keys: Option<HashSet<[u8; 32]>>,
     pub(crate) config: Config,
     pub(crate) path_notify_slot: PathNotifySlot,
     pub(crate) proto_handler: Arc<ProtoHandler>,
@@ -60,7 +61,16 @@ impl Core {
         let address = addr_for_key(&public_key);
         let subnet = subnet_for_key(&public_key);
 
-        let allowed_keys: HashSet<[u8; 32]> = config.allowed_keys().into_iter().collect();
+        // The daemon refuses to start on a malformed list. Embedders that construct
+        // Core directly get no error here, so fail closed instead of open.
+        let allowed_keys: Option<HashSet<[u8; 32]>> = match config.allowed_keys() {
+            Ok(keys) if keys.is_empty() => None,
+            Ok(keys) => Some(keys.into_iter().collect()),
+            Err(e) => {
+                tracing::error!("{}; rejecting all incoming peers", e);
+                Some(HashSet::new())
+            }
+        };
 
         // Create a shared slot for the path_notify target
         let path_notify_slot: PathNotifySlot = Arc::new(std::sync::Mutex::new(None));
@@ -319,10 +329,7 @@ impl Core {
 
     /// Check if a public key is allowed to connect.
     pub fn is_key_allowed(&self, key: &[u8; 32]) -> bool {
-        if self.allowed_keys.is_empty() {
-            return true;
-        }
-        self.allowed_keys.contains(key)
+        self.allowed_keys.as_ref().map_or(true, |keys| keys.contains(key))
     }
 
     /// Handle a new peer connection (delegate to ironwood).
@@ -617,6 +624,38 @@ impl Core {
                     }
                 }
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn core_with_allowed(keys: &[&str]) -> Arc<Core> {
+        let config = Config {
+            allowed_public_keys: keys.iter().map(|k| k.to_string()).collect(),
+            ..Config::default()
+        };
+        Core::new(SigningKey::from_bytes(&[3u8; 32]), config)
+    }
+
+    #[tokio::test]
+    async fn allow_list_fails_closed() {
+        let listed = [9u8; 32];
+        let other = [8u8; 32];
+
+        assert!(core_with_allowed(&[]).is_key_allowed(&other));
+
+        let core = core_with_allowed(&[&hex::encode(listed)]);
+        assert!(core.is_key_allowed(&listed));
+        assert!(!core.is_key_allowed(&other));
+
+        // Not hex, and the wrong length.
+        for typo in ["not-a-key", "abcd"] {
+            let core = core_with_allowed(&[typo]);
+            assert!(core.config.allowed_keys().is_err());
+            assert!(!core.is_key_allowed(&other), "typo {:?} opened the node to everyone", typo);
         }
     }
 }

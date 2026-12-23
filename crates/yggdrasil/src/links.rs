@@ -156,11 +156,11 @@ fn scope_id_to_name(scope_id: u32) -> Option<String> {
 
 const DEFAULT_BACKOFF_LIMIT: Duration = Duration::from_secs(4096);
 const MINIMUM_BACKOFF_LIMIT: Duration = Duration::from_secs(5);
-const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(6);
-const DIAL_TIMEOUT: Duration = Duration::from_secs(5);
+pub(crate) const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(6);
+pub(crate) const DIAL_TIMEOUT: Duration = Duration::from_secs(5);
 /// Outbound TLS handshake and WebSocket upgrade, each (matches yggdrasil-go's
 /// TLSHandshakeTimeout / ResponseHeaderTimeout).
-const UPGRADE_TIMEOUT: Duration = Duration::from_secs(5);
+pub(crate) const UPGRADE_TIMEOUT: Duration = Duration::from_secs(5);
 
 // Maximum shift for exponential backoff (dial wait = 1 << shift seconds),
 // further clamped by options.max_backoff.
