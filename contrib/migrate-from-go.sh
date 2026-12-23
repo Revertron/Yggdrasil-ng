@@ -5,13 +5,14 @@
 # Migrates a Debian/Ubuntu system from the upstream Go yggdrasil package to
 # yggdrasil-ng (Rust rewrite):
 #
-#   1. Extracts PrivateKey, Peers, and Listen URLs from /etc/yggdrasil/yggdrasil.conf
-#      (the HJSON-style config used by the Go implementation).
+#   1. Extracts PrivateKey, Peers, Listen and AllowedPublicKeys from
+#      /etc/yggdrasil/yggdrasil.conf (the HJSON-style config used by the Go
+#      implementation).
 #   2. Adds the https://deb.revertron.com repository and downloads yggdrasil-ng.
 #   3. Stops the running yggdrasil service, removes the Go package and installs
 #      yggdrasil-ng.
 #   4. Writes a new /etc/yggdrasil/yggdrasil.toml preserving the identity,
-#      outbound peers, and listen addresses.
+#      outbound peers, listen addresses, and allowed keys.
 #   5. Prints the command to enable and start the new service.
 #
 # Usage:
@@ -64,13 +65,15 @@ PRIVATE_KEY="$(awk '
 
 [[ -n "$PRIVATE_KEY" ]] || err "failed to extract PrivateKey from $OLD_CONF"
 
-# Extract the URIs inside a named block of the form:
+# Extract the values inside a named block of the form:
 #   Name: [
 #     tcp://host:port
 #     ...
 #   ]
+# The opening bracket may also be on its own line, as older versions wrote it.
 # Comments starting with '#' and blank lines are skipped. Any trailing comment
-# on the same line as a URI is stripped. Output is one URI per line.
+# on the same line as a value is stripped, and so are quotes around the value.
+# Output is one value per line.
 extract_block() {
     local name="$1"
     awk -v name="$name" '
@@ -81,6 +84,11 @@ extract_block() {
             line = $0
             sub(/^[[:space:]]+/, "", line)
         }
+
+        # `Name:` alone on its line: join it with the bracket that follows.
+        line ~ ("^" name ":[[:space:]]*$") { pending = 1; next }
+        pending && line ~ /^[[]/ { line = name ": " line }
+        line != "" && line !~ /^#/ { pending = 0 }
 
         # Opening of the block: matches `Name: [` (possibly with URIs on the same line).
         !in_block && line ~ ("^" name ":[[:space:]]*[[]") {
@@ -118,15 +126,27 @@ extract_block() {
             sub(/[[:space:]]+$/, "", line)
             if (line != "") print line
         }
-    ' "$OLD_CONF"
+    ' "$OLD_CONF" | sed 's/^"\(.*\)"$/\1/'
 }
 
 mapfile -t PEERS  < <(extract_block "Peers")
 mapfile -t LISTEN < <(extract_block "Listen")
+mapfile -t ALLOWED < <(extract_block "AllowedPublicKeys")
+
+# An empty list means "allow everyone", so losing the keys would silently open the
+# node. Stop here, before anything is changed, if they can't be read.
+if [[ ${#ALLOWED[@]} -eq 0 ]] &&
+    grep -E '^[[:space:]]*"?AllowedPublicKeys"?:' "$OLD_CONF" | grep -qvE '\[[[:space:]]*\]'; then
+    err "failed to extract AllowedPublicKeys from $OLD_CONF"
+fi
+for key in "${ALLOWED[@]}"; do
+    [[ "$key" =~ ^[0-9a-fA-F]{64}$ ]] || err "invalid key in AllowedPublicKeys: $key"
+done
 
 echo "    private key: ${PRIVATE_KEY:0:16}... (${#PRIVATE_KEY} chars)"
 echo "    peers:       ${#PEERS[@]}"
 echo "    listen:      ${#LISTEN[@]}"
+echo "    allowed:     ${#ALLOWED[@]}"
 
 # Everything that needs the network happens before the Go package is removed, so
 # a failed download doesn't leave the machine without Yggdrasil.
@@ -193,6 +213,10 @@ toml_array() {
     toml_array LISTEN
     printf '\n'
 
+    printf 'allowed_public_keys = '
+    toml_array ALLOWED
+    printf '\n'
+
     printf 'admin_listen = "tcp://localhost:9001"\n'
     printf 'if_name = "auto"\n'
     printf 'if_mtu = 65535\n\n'
@@ -211,6 +235,8 @@ echo
 echo "Migration complete."
 echo "  new config:   $NEW_CONF"
 echo "  old config:   $BACKUP_CONF (backup)"
+echo
+echo "Other settings (multicast interfaces, node info, etc.) were not carried over."
 echo
 echo "Start the new service with:"
 echo "  systemctl enable --now yggdrasil"

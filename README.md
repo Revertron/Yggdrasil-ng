@@ -100,7 +100,7 @@ Packages for `amd64`, `arm64` and `armhf` are available from the same repository
    sudo systemctl enable --now yggdrasil
    ```
 
-The package replaces the Go version's `yggdrasil` package, and APT will offer to remove it. The new config gets a new private key, and therefore a new IPv6 address; to keep the old one, copy your key from `/etc/yggdrasil/yggdrasil.conf` before starting the service. Alternatively, run [contrib/migrate-from-go.sh](contrib/migrate-from-go.sh) as root instead of the steps above: it installs the package and carries over your key, peers and listen addresses.
+The package replaces the Go version's `yggdrasil` package, and APT will offer to remove it. The new config gets a new private key, and therefore a new IPv6 address; to keep the old one, copy your key from `/etc/yggdrasil/yggdrasil.conf` before starting the service. Alternatively, run [contrib/migrate-from-go.sh](contrib/migrate-from-go.sh) as root instead of the steps above: it installs the package and carries over your key, peers, listen addresses and allowed keys.
 
 ### From Source
 
