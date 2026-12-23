@@ -234,7 +234,10 @@ impl Pathfinder {
             // is at the same tree position, but routing might now succeed through different
             // (non-zombie) intermediate peers.
             if !info.broken && info.path == notify_path {
-                return (false, None); // working path, coords unchanged — nothing to update
+                // Working path, coords unchanged: only remember the seq. Leaving it
+                // behind let a delayed, older notify replace this path later.
+                info.seq = notify_seq;
+                return (false, None);
             }
             let was_broken = info.broken;
             info.path = notify_path;
@@ -482,6 +485,22 @@ mod tests {
         assert!(traffic.is_none()); // no cached traffic
         assert!(pf.paths.contains_key(&source));
         assert_eq!(pf.paths[&source].path, vec![1, 2]);
+    }
+
+    #[test]
+    fn unchanged_notify_still_advances_seq() {
+        let crypto = make_crypto();
+        let mut pf = Pathfinder::new(&crypto);
+        let source = [1u8; 32];
+        let timeout = Duration::from_secs(60);
+        pf.ensure_rumor(source);
+        pf.accept_notify(source, source, 1, vec![1], timeout);
+
+        // Same coords, newer seq: nothing to update except the seq.
+        assert!(!pf.accept_notify(source, source, 5, vec![1], timeout).0);
+        // A delayed notify from in between must not replace the path.
+        assert!(!pf.accept_notify(source, source, 3, vec![2], timeout).0);
+        assert_eq!(pf.paths[&source].path, vec![1]);
     }
 
     #[test]
