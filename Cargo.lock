@@ -937,7 +937,7 @@ checksum = "791930b43c0d5973160d90a8f3894509f2b273430f5c5c73b668636d0287c5c0"
 
 [[package]]
 name = "ironwood"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "async-trait",
  "bytes",
@@ -2743,7 +2743,7 @@ dependencies = [
 
 [[package]]
 name = "yggdrasil"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "arc-swap",
  "blake2",
