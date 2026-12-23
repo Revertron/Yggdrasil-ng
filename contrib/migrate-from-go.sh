@@ -7,8 +7,9 @@
 #
 #   1. Extracts PrivateKey, Peers, and Listen URLs from /etc/yggdrasil/yggdrasil.conf
 #      (the HJSON-style config used by the Go implementation).
-#   2. Stops the running yggdrasil service and removes the Go package.
-#   3. Downloads and installs the yggdrasil-ng .deb.
+#   2. Adds the https://deb.revertron.com repository and downloads yggdrasil-ng.
+#   3. Stops the running yggdrasil service, removes the Go package and installs
+#      yggdrasil-ng.
 #   4. Writes a new /etc/yggdrasil/yggdrasil.toml preserving the identity,
 #      outbound peers, and listen addresses.
 #   5. Prints the command to enable and start the new service.
@@ -20,7 +21,11 @@
 
 set -euo pipefail
 
-PKG_URL="https://github.com/Revertron/Yggdrasil-ng/releases/download/v0.1.4/yggdrasil-ng_0.1.4-1_amd64.deb"
+REPO_URL="https://deb.revertron.com/"
+# Shared with the ALFIS instructions: APT rejects all sources if the same
+# repository is configured with two different key files.
+REPO_KEY="/usr/local/apt-keys/alfis.gpg"
+REPO_LIST="/etc/apt/sources.list.d/yggdrasil-ng.list"
 OLD_CONF="/etc/yggdrasil/yggdrasil.conf"
 NEW_CONF="/etc/yggdrasil/yggdrasil.toml"
 BACKUP_CONF="/etc/yggdrasil/yggdrasil.conf.bak"
@@ -30,15 +35,14 @@ err() { echo "error: $*" >&2; exit 1; }
 [[ $EUID -eq 0 ]] || err "must be run as root (try: sudo $0)"
 [[ -r "$OLD_CONF" ]] || err "old config not found at $OLD_CONF — nothing to migrate"
 
-command -v dpkg >/dev/null       || err "dpkg not found — this script requires a Debian-based system"
 command -v apt-get >/dev/null    || err "apt-get not found — this script requires a Debian-based system"
 command -v awk >/dev/null        || err "awk not found"
 
 # Pick a downloader that's likely present.
 if command -v curl >/dev/null; then
-    DOWNLOAD=(curl -fL --retry 3 -o)
+    DOWNLOAD=(curl -fsSL --retry 3)
 elif command -v wget >/dev/null; then
-    DOWNLOAD=(wget -O)
+    DOWNLOAD=(wget -qO-)
 else
     err "neither curl nor wget is installed"
 fi
@@ -124,22 +128,35 @@ echo "    private key: ${PRIVATE_KEY:0:16}... (${#PRIVATE_KEY} chars)"
 echo "    peers:       ${#PEERS[@]}"
 echo "    listen:      ${#LISTEN[@]}"
 
+# Everything that needs the network happens before the Go package is removed, so
+# a failed download doesn't leave the machine without Yggdrasil.
+if [[ ! -s "$REPO_KEY" ]]; then
+    echo "==> Installing the repository key to $REPO_KEY"
+    if ! command -v gpg >/dev/null; then
+        apt-get update
+        DEBIAN_FRONTEND=noninteractive apt-get install -y gnupg
+    fi
+    TMPKEY="$(mktemp)"
+    trap 'rm -f "$TMPKEY"' EXIT
+    "${DOWNLOAD[@]}" "${REPO_URL}key.txt" | gpg --dearmor >"$TMPKEY"
+    mkdir -p "$(dirname "$REPO_KEY")"
+    install -m 0644 "$TMPKEY" "$REPO_KEY"
+fi
+
+echo "==> Adding $REPO_URL to $REPO_LIST"
+echo "deb [signed-by=$REPO_KEY] $REPO_URL debian yggdrasil" >"$REPO_LIST"
+apt-get update
+
+echo "==> Downloading yggdrasil-ng"
+DEBIAN_FRONTEND=noninteractive apt-get install -y --download-only yggdrasil-ng
+
 echo "==> Stopping and removing the Go yggdrasil package"
 systemctl stop yggdrasil 2>/dev/null || true
 # `remove` (not `purge`) keeps the old config file on disk.
 DEBIAN_FRONTEND=noninteractive apt-get remove -y yggdrasil || true
 
-echo "==> Downloading $PKG_URL"
-TMPDEB="$(mktemp --suffix=.deb)"
-trap 'rm -f "$TMPDEB"' EXIT
-"${DOWNLOAD[@]}" "$TMPDEB" "$PKG_URL"
-
-echo "==> Installing $(basename "$TMPDEB")"
-# dpkg may report missing dependencies; `apt-get install -f` resolves them.
-if ! dpkg -i "$TMPDEB"; then
-    echo "    resolving missing dependencies with apt-get install -f"
-    DEBIAN_FRONTEND=noninteractive apt-get install -f -y
-fi
+echo "==> Installing yggdrasil-ng"
+DEBIAN_FRONTEND=noninteractive apt-get install -y yggdrasil-ng
 
 echo "==> Writing $NEW_CONF"
 mkdir -p "$(dirname "$NEW_CONF")"

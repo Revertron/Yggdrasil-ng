@@ -26,9 +26,9 @@ This project aims to provide a lightweight, self-arranging, and secure mesh netw
 - Windows service support (runs as `yggdrasil-ng` service via SCM)
 - UniFFI bindings for Android
 - Crypto-Key Routing (CKR) — tunnel arbitrary IPv4/IPv6 subnets through the mesh (enabled by default via the `ckr` feature)
+- Multicast peer discovery on local networks
 
 **⏳ Planned Features:**
-- Multicast peer discovery on local networks
 - Performance optimizations and protocol improvements
 
 ## Building from Source
@@ -76,7 +76,35 @@ cargo build --release --target aarch64-unknown-linux-gnu
 
 ## Installation
 
-After building, you can install the binary system-wide:
+### Debian/Ubuntu
+
+Packages for `amd64`, `arm64` and `armhf` are available from the same repository as [ALFIS](https://github.com/Revertron/Alfis), signed with the same key.
+
+1. Download the repository public key (skip this step if you already have the ALFIS repository set up):
+   ```bash
+   sudo apt install curl gnupg
+   sudo mkdir -p /usr/local/apt-keys
+   curl -fsSL https://deb.revertron.com/key.txt | gpg --dearmor | sudo tee /usr/local/apt-keys/alfis.gpg > /dev/null
+   ```
+   Keep this exact path: APT refuses to work if the same repository is configured with two different key files.
+2. Add the repository:
+   ```bash
+   echo 'deb [signed-by=/usr/local/apt-keys/alfis.gpg] https://deb.revertron.com/ debian yggdrasil' | sudo tee /etc/apt/sources.list.d/yggdrasil-ng.list
+   ```
+3. Install Yggdrasil-ng:
+   ```bash
+   sudo apt update && sudo apt install yggdrasil-ng
+   ```
+4. Add [peers](https://publicpeers.neilalexander.dev/) to the generated config, `/etc/yggdrasil/yggdrasil.toml`, then enable and start the service:
+   ```bash
+   sudo systemctl enable --now yggdrasil
+   ```
+
+The package replaces the Go version's `yggdrasil` package, and APT will offer to remove it. The new config gets a new private key, and therefore a new IPv6 address; to keep the old one, copy your key from `/etc/yggdrasil/yggdrasil.conf` before starting the service. Alternatively, run [contrib/migrate-from-go.sh](contrib/migrate-from-go.sh) as root instead of the steps above: it installs the package and carries over your key, peers and listen addresses.
+
+### From Source
+
+After [building](#building-from-source), you can install the binary system-wide:
 
 ```bash
 # Copy binary to system PATH
