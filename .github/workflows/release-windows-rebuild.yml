@@ -116,8 +116,11 @@ jobs:
           name: yggdrasil-ng-msi-${{ matrix.arch }}
           path: "*.msi"
 
+      # Fails if the release doesn't exist, rather than creating and publishing an
+      # empty one that subscribers would be e-mailed about.
       - name: Attach to existing GitHub Release
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: ${{ needs.resolve-tag.outputs.tag }}
-          files: "*.msi"
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.resolve-tag.outputs.tag }}
+        run: gh release upload "$TAG" *.msi --clobber
